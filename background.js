@@ -7,10 +7,19 @@ if (typeof importScripts === 'function') {
 }
 
 const ALARM_NAME = 'refresh-rates';
+const loadRates = makeRatesLoader(chrome.storage.local, fetch);
+
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (message?.type !== RATES_REQUEST || sender.id !== chrome.runtime.id) return false;
+  loadRates(message.force === true)
+    .then((rates) => respond({ ok: true, rates }))
+    .catch(() => respond({ ok: false }));
+  return true;
+});
 
 async function refreshRates() {
   try {
-    await ensureFreshRates(chrome.storage.local, fetch);
+    await loadRates();
   } catch (err) {
     console.error('Web Converter: rate refresh failed', err);
   }

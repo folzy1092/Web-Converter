@@ -5,6 +5,26 @@ const settingsBtn = document.getElementById('settings-btn');
 const themeToggleBtn = document.getElementById('theme-toggle');
 const openWindowBtn = document.getElementById('open-window-btn');
 const updateNowBtn = document.getElementById('update-now-btn');
+let ratesViewRequest = 0;
+
+async function requestRates(force = false) {
+  const response = await chrome.runtime.sendMessage({ type: RATES_REQUEST, force });
+  if (!response?.ok) throw new Error('Rates unavailable');
+  return response.rates;
+}
+
+function showRatesBanner(rates) {
+  if (rates.olderResponse) {
+    showBanner(`Источник вернул более старый курс. Показан сохранённый курс от ${rates.ratesDate}.`);
+  } else if (rates.stale) {
+    const t = new Date(rates.ratesTimestamp);
+    const label = rates.ratesDate || (Number.isFinite(t.valueOf())
+      ? `${t.getHours()}:${String(t.getMinutes()).padStart(2, '0')}` : '');
+    showBanner(label ? `Показан курс на ${label}; обновить не удалось` : 'Показан сохранённый курс; обновить не удалось');
+  } else {
+    hideBanner();
+  }
+}
 
 let state = {
   selectedCurrencies: DEFAULT_SELECTED,
@@ -44,16 +64,18 @@ openWindowBtn.addEventListener('click', () => {
 });
 
 updateNowBtn.addEventListener('click', async () => {
+  const request = ++ratesViewRequest;
   updateNowBtn.disabled = true;
   updateNowBtn.classList.add('wc-spinning');
   try {
-    const fresh = await fetchAndCacheRates(chrome.storage.local, fetch);
+    const fresh = await requestRates(true);
+    if (request !== ratesViewRequest) return;
     state.ratesUSD = fresh.ratesUSD;
     state.currencyNames = fresh.currencyNames || {};
-    hideBanner();
+    showRatesBanner(fresh);
     renderPentagon();
   } catch (err) {
-    showBanner('Не удалось обновить курс.');
+    if (request === ratesViewRequest) showBanner('Не удалось обновить курс.');
   } finally {
     updateNowBtn.disabled = false;
     updateNowBtn.classList.remove('wc-spinning');
@@ -227,11 +249,13 @@ function updateRingValues() {
 }
 
 async function init() {
+  const request = ++ratesViewRequest;
   const stored = await chrome.storage.local.get([
     'selectedCurrencies',
     'baseCurrency',
     'ratesUSD',
     'currencyNames',
+    'ratesDate',
     'ratesTimestamp',
     'popupTheme',
     'tooltipTheme',
@@ -251,23 +275,24 @@ async function init() {
   let rates = stored;
   if (!stored.ratesUSD || isStale(stored.ratesTimestamp)) {
     try {
-      rates = await ensureFreshRates(chrome.storage.local, fetch);
+      rates = await requestRates();
     } catch (err) {
-      rates = stored;
+      rates = { ...stored, stale: true };
     }
   }
 
+  // A manual refresh can finish before popup initialization. Never paint the
+  // older result over it; if preferences just loaded, only redraw current data.
+  if (request !== ratesViewRequest) {
+    if (Object.keys(state.ratesUSD).length) renderPentagon();
+    return;
+  }
   if (!rates.ratesUSD) {
     showRetryBanner('Нет данных о курсах.');
     return;
   }
 
-  if (rates.stale) {
-    const t = new Date(rates.ratesTimestamp);
-    showBanner(`Курс на ${t.getHours()}:${String(t.getMinutes()).padStart(2, '0')}, обновить не удалось`);
-  } else {
-    hideBanner();
-  }
+  showRatesBanner(rates);
 
   state.ratesUSD = rates.ratesUSD;
   state.currencyNames = rates.currencyNames || {};
